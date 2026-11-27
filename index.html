@@ -86,9 +86,10 @@
     .custom-file-btn:hover { border-color: #79c0ff; background: #282e38; }
     #status-msg {
       font-size: 0.75rem;
-      padding: 6px 10px;
+      padding: 7px 10px;
       border-radius: 4px;
       display: none;
+      line-height: 1.3;
     }
     .status-info { background: #1f385c; color: #79c0ff; border: 1px solid #388bfd; }
     .status-success { background: #1b3c29; color: #56d364; border: 1px solid #2ea043; }
@@ -115,14 +116,14 @@
   <div id="sidebar">
     <div>
       <h1>🌌 3D Parallax & Depth</h1>
-      <p class="desc">Connect 2D images to 3D geometry. Load any image to generate an interactive 3D Point Cloud with zero pretrained models!</p>
+      <p class="desc">Connect 2D images to 3D geometry in real-time. Works 100% in-browser on GitHub Pages without requiring a backend!</p>
     </div>
 
     <div id="status-msg"></div>
 
     <div class="control-group">
       <label>1. Select / Upload 2D Image</label>
-      <label class="custom-file-btn" for="rgb-upload">📷 Upload Photo</label>
+      <label class="custom-file-btn" for="rgb-upload">📷 Upload Any Photo</label>
       <input type="file" id="rgb-upload" class="file-input" accept="image/*">
       <div class="preview-box">
         <img id="thumb-rgb" class="preview-thumb" alt="RGB Preview">
@@ -255,7 +256,7 @@
     function buildGeometryFromImages(rgbImg, depthImg) {
       if (currentPointCloud) scene.remove(currentPointCloud);
 
-      const w = 160;
+      const w = 180;
       const h = Math.round(w * (rgbImg.height / rgbImg.width));
 
       const cRGB = document.createElement('canvas');
@@ -311,7 +312,60 @@
       scene.add(currentPointCloud);
     }
 
-    // Auto depth estimation via backend API (or client-side fallback)
+    // Client-side Dark Channel Prior & Perspective Depth Estimation
+    function computeClientDepthMap(img) {
+      const maxDim = 256;
+      let w = img.width, h = img.height;
+      if (Math.max(w, h) > maxDim) {
+        const scale = maxDim / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const data = imgData.data;
+
+      // 1. Dark Channel Prior: min(r, g, b)
+      const minChan = new Float32Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const r = data[i * 4];
+        const g = data[i * 4 + 1];
+        const b = data[i * 4 + 2];
+        minChan[i] = Math.min(r, g, b) / 255.0;
+      }
+
+      // 2. Multi-cue fusion: Perspective ground gradient + dark channel haze
+      const depthData = ctx.createImageData(w, h);
+      for (let y = 0; y < h; y++) {
+        // Perspective prior: lower in image is closer (higher disparity)
+        const perspective = y / h;
+        for (let x = 0; x < w; x++) {
+          const idx = y * w + x;
+          const dark = minChan[idx];
+
+          // Fused relative disparity: 0 (far) to 255 (near)
+          const disp = (perspective * 0.6 + (1.0 - dark) * 0.4) * 255.0;
+          const val = Math.min(Math.max(Math.round(disp), 0), 255);
+
+          const pIdx = idx * 4;
+          depthData.data[pIdx] = val;
+          depthData.data[pIdx + 1] = val;
+          depthData.data[pIdx + 2] = val;
+          depthData.data[pIdx + 3] = 255;
+        }
+      }
+      ctx.putImageData(depthData, 0, 0);
+
+      const dImg = new Image();
+      dImg.src = canvas.toDataURL();
+      return { img: dImg, dataUrl: canvas.toDataURL() };
+    }
+
     async function estimateDepth() {
       if (!currentFile && !currentRGBImage) {
         showStatus("Please upload a photo first!", "error");
@@ -321,8 +375,9 @@
       showStatus("Computing Monocular Depth...", "info");
       document.getElementById('btn-auto-depth').disabled = true;
 
+      // Check if backend API is running (e.g. locally or on Render)
       try {
-        if (currentFile) {
+        if (currentFile && window.location.protocol.startsWith("http")) {
           const formData = new FormData();
           formData.append('file', currentFile);
 
@@ -339,69 +394,76 @@
               document.getElementById('thumb-depth').src = data.colormap_b64;
               document.getElementById('thumb-depth').style.display = 'block';
               buildGeometryFromImages(currentRGBImage, currentDepthImage);
-              showStatus("3D Point Cloud Reconstructed!", "success");
+              showStatus("3D Point Cloud Reconstructed (via Depth API)!", "success");
             };
             dImg.src = data.depth_b64;
+            document.getElementById('btn-auto-depth').disabled = false;
             return;
           }
         }
       } catch (err) {
-        console.warn("Backend API not reachable, using client-side depth prior fallback");
-      } finally {
-        document.getElementById('btn-auto-depth').disabled = false;
+        // Fallback smoothly to in-browser computation
       }
 
-      // Fallback: estimate perspective & luminance depth directly in client
-      const w = currentRGBImage.width, h = currentRGBImage.height;
-      const c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      const ctx = c.getContext('2d');
-      ctx.drawImage(currentRGBImage, 0, 0);
-      const imgData = ctx.getImageData(0, 0, w, h);
-      const dData = ctx.createImageData(w, h);
-
-      for (let y = 0; y < h; y++) {
-        const perspectiveRatio = y / h;
-        for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4;
-          const lum = 0.299 * imgData.data[i] + 0.587 * imgData.data[i+1] + 0.114 * imgData.data[i+2];
-          const depthVal = Math.round(perspectiveRatio * 180 + (255 - lum) * 0.3);
-          dData.data[i] = dData.data[i+1] = dData.data[i+2] = depthVal;
-          dData.data[i+3] = 255;
-        }
-      }
-      ctx.putImageData(dData, 0, 0);
-
-      const dImg = new Image();
-      dImg.onload = () => {
-        currentDepthImage = dImg;
-        buildGeometryFromImages(currentRGBImage, currentDepthImage);
-        showStatus("Client 3D Estimation Complete", "success");
-      };
-      dImg.src = c.toDataURL();
+      // In-browser client-side computation (Works on GitHub Pages with 0 backend!)
+      setTimeout(() => {
+        const { img: dImg, dataUrl } = computeClientDepthMap(currentRGBImage);
+        dImg.onload = () => {
+          currentDepthImage = dImg;
+          document.getElementById('thumb-depth').src = dataUrl;
+          document.getElementById('thumb-depth').style.display = 'block';
+          buildGeometryFromImages(currentRGBImage, currentDepthImage);
+          showStatus("3D Point Cloud Reconstructed (In-Browser WebGL)!", "success");
+          document.getElementById('btn-auto-depth').disabled = false;
+        };
+      }, 50);
     }
 
-    // Export PLY point cloud
-    async function exportPLY() {
-      if (currentFile) {
-        showStatus("Generating Stanford PLY file...", "info");
-        const formData = new FormData();
-        formData.append('file', currentFile);
-        try {
-          const res = await fetch('/api/export-ply', { method: 'POST', body: formData });
-          if (res.ok) {
-            const blob = await res.blob();
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'model.ply';
-            a.click();
-            showStatus("Downloaded model.ply", "success");
-            return;
-          }
-        } catch(e) {}
+    // Direct in-browser PLY Point Cloud file generator
+    function exportPLY() {
+      if (!currentPointCloud) {
+        showStatus("Please load a 3D scene first!", "error");
+        return;
       }
-      showStatus("Please start backend server for PLY download", "error");
+
+      showStatus("Generating Stanford PLY file in browser...", "info");
+
+      const posAttr = currentPointCloud.geometry.getAttribute('position');
+      const colAttr = currentPointCloud.geometry.getAttribute('color');
+      const count = posAttr.count;
+
+      const header = 
+        `ply\n` +
+        `format ascii 1.0\n` +
+        `element vertex ${count}\n` +
+        `property float x\n` +
+        `property float y\n` +
+        `property float z\n` +
+        `property uchar red\n` +
+        `property uchar green\n` +
+        `property uchar blue\n` +
+        `end_header\n`;
+
+      const chunks = [header];
+      for (let i = 0; i < count; i++) {
+        const x = posAttr.getX(i).toFixed(4);
+        const y = posAttr.getY(i).toFixed(4);
+        const z = posAttr.getZ(i).toFixed(4);
+        const r = Math.round(colAttr.getX(i) * 255);
+        const g = Math.round(colAttr.getY(i) * 255);
+        const b = Math.round(colAttr.getZ(i) * 255);
+        chunks.push(`${x} ${y} ${z} ${r} ${g} ${b}\n`);
+      }
+
+      const blob = new Blob(chunks, { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'model_pointcloud.ply';
+      a.click();
+      URL.revokeObjectURL(url);
+
+      showStatus(`Downloaded model_pointcloud.ply (${count.toLocaleString()} points)`, "success");
     }
 
     // Event Listeners
