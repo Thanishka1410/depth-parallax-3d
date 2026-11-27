@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D Parallax & Point Cloud Interactive Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0f1117;
+      color: #e0e6ed;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+      display: flex;
+      height: 100vh;
+    }
+    #sidebar {
+      width: 320px;
+      background: #161b22;
+      border-right: 1px solid #30363d;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      z-index: 10;
+      overflow-y: auto;
+    }
+    h1 { font-size: 1.15rem; font-weight: 600; color: #58a6ff; }
+    p.desc { font-size: 0.82rem; color: #8b949e; line-height: 1.4; }
+    .control-group { display: flex; flex-direction: column; gap: 6px; }
+    label { font-size: 0.8rem; font-weight: 500; color: #c9d1d9; }
+    input[type="range"] { accent-color: #58a6ff; width: 100%; }
+    .btn {
+      background: #238636;
+      color: #ffffff;
+      border: none;
+      padding: 9px 14px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #2ea043; }
+    .btn-secondary { background: #21262d; border: 1px solid #30363d; }
+    .btn-secondary:hover { background: #30363d; }
+    #canvas-container {
+      flex: 1;
+      position: relative;
+      background: radial-gradient(circle at center, #1b2028 0%, #0d1117 100%);
+    }
+    #three-canvas { width: 100%; height: 100%; display: block; }
+    #badge {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      background: rgba(22, 27, 34, 0.85);
+      border: 1px solid #30363d;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      color: #8b949e;
+      pointer-events: none;
+    }
+    .file-input { display: none; }
+    .custom-file-btn {
+      display: block;
+      text-align: center;
+      background: #21262d;
+      border: 1px dashed #388bfd;
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      color: #58a6ff;
+      cursor: pointer;
+    }
+  </style>
+  <!-- Three.js + OrbitControls via CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+  <div id="sidebar">
+    <div>
+      <h1>🌌 3D Parallax & Point Cloud</h1>
+      <p class="desc">Interactive WebGL 3D viewer. Load an RGB image and depth map to explore in real-time 3D space with dynamic mouse parallax!</p>
+    </div>
+
+    <div class="control-group">
+      <label>Load Image (RGB)</label>
+      <label class="custom-file-btn" for="rgb-upload">📷 Choose RGB Image</label>
+      <input type="file" id="rgb-upload" class="file-input" accept="image/*">
+    </div>
+
+    <div class="control-group">
+      <label>Load Depth Map (Grayscale / Colored)</label>
+      <label class="custom-file-btn" for="depth-upload">🗺️ Choose Depth Map</label>
+      <input type="file" id="depth-upload" class="file-input" accept="image/*">
+    </div>
+
+    <div class="control-group">
+      <label>Preset Demo Scene</label>
+      <button class="btn btn-secondary" id="btn-load-demo">✨ Load Procedural 3D Scene</button>
+    </div>
+
+    <hr style="border: 0; border-top: 1px solid #30363d;">
+
+    <div class="control-group">
+      <label for="depth-scale">Depth Extrusion Scale: <span id="depth-scale-val">2.5</span></label>
+      <input type="range" id="depth-scale" min="0.2" max="6.0" step="0.1" value="2.5">
+    </div>
+
+    <div class="control-group">
+      <label for="point-size">Point Cloud Size: <span id="point-size-val">2.0</span></label>
+      <input type="range" id="point-size" min="0.5" max="8.0" step="0.5" value="2.0">
+    </div>
+
+    <div class="control-group">
+      <label for="render-mode">Rendering Style</label>
+      <select id="render-mode" style="background: #21262d; color: #fff; padding: 7px; border: 1px solid #30363d; border-radius: 6px;">
+        <option value="points">3D Point Cloud</option>
+        <option value="mesh">3D Surface Wireframe</option>
+      </select>
+    </div>
+
+    <div class="control-group">
+      <label>Mouse Parallax Mode</label>
+      <button class="btn btn-secondary" id="btn-reset-cam">🔄 Reset Camera</button>
+    </div>
+
+    <p class="desc" style="margin-top: auto;">
+      💡 <b>Controls:</b><br>
+      • <b>Left Click + Drag:</b> Orbit Camera<br>
+      • <b>Right Click + Drag:</b> Pan<br>
+      • <b>Scroll:</b> Zoom in/out
+    </p>
+  </div>
+
+  <div id="canvas-container">
+    <div id="badge">WebGL 3D Active | Move mouse to inspect 3D geometry</div>
+    <canvas id="three-canvas"></canvas>
+  </div>
+
+  <script>
+    // Three.js Scene Setup
+    const container = document.getElementById('canvas-container');
+    const canvas = document.getElementById('three-canvas');
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(55, container.clientWidth / container.clientHeight, 0.1, 1000);
+    camera.position.set(0, 0, 4.5);
+
+    const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+
+    let currentPointCloud = null;
+    let currentMesh = null;
+    let depthScale = 2.5;
+    let pointSize = 2.0;
+
+    // Helper: create procedural demo scene (spheres and plane in 3D)
+    function createDemoData() {
+      const w = 180, h = 180;
+      const rgbCanvas = document.createElement('canvas');
+      const depthCanvas = document.createElement('canvas');
+      rgbCanvas.width = depthCanvas.width = w;
+      rgbCanvas.height = depthCanvas.height = h;
+
+      const ctxRGB = rgbCanvas.getContext('2d');
+      const ctxDepth = depthCanvas.getContext('2d');
+
+      // Gradient background
+      const grad = ctxRGB.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#1a365d');
+      grad.addColorStop(0.5, '#2b6cb0');
+      grad.addColorStop(1, '#90cdf4');
+      ctxRGB.fillStyle = grad;
+      ctxRGB.fillRect(0, 0, w, h);
+
+      // Depth gradient (far at top, near at bottom)
+      const gradD = ctxDepth.createLinearGradient(0, 0, 0, h);
+      gradD.addColorStop(0, '#222222');
+      gradD.addColorStop(1, '#bbbbbb');
+      ctxDepth.fillStyle = gradD;
+      ctxDepth.fillRect(0, 0, w, h);
+
+      // Foreground spheres
+      // Sphere 1 (center)
+      ctxRGB.fillStyle = '#f56565';
+      ctxRGB.beginPath();
+      ctxRGB.arc(90, 95, 36, 0, Math.PI * 2);
+      ctxRGB.fill();
+
+      ctxDepth.fillStyle = '#ffffff'; // very near
+      ctxDepth.beginPath();
+      ctxDepth.arc(90, 95, 36, 0, Math.PI * 2);
+      ctxDepth.fill();
+
+      // Sphere 2 (left)
+      ctxRGB.fillStyle = '#ecc94b';
+      ctxRGB.beginPath();
+      ctxRGB.arc(40, 120, 22, 0, Math.PI * 2);
+      ctxRGB.fill();
+
+      ctxDepth.fillStyle = '#dddddd';
+      ctxDepth.beginPath();
+      ctxDepth.arc(40, 120, 22, 0, Math.PI * 2);
+      ctxDepth.fill();
+
+      buildGeometryFromImages(rgbCanvas, depthCanvas);
+    }
+
+    function buildGeometryFromImages(rgbImg, depthImg) {
+      if (currentPointCloud) scene.remove(currentPointCloud);
+      if (currentMesh) scene.remove(currentMesh);
+
+      const w = 160;
+      const h = Math.round(w * (rgbImg.height / rgbImg.width));
+
+      const cRGB = document.createElement('canvas');
+      const cD = document.createElement('canvas');
+      cRGB.width = cD.width = w;
+      cRGB.height = cD.height = h;
+
+      const ctxRGB = cRGB.getContext('2d');
+      const ctxD = cD.getContext('2d');
+      ctxRGB.drawImage(rgbImg, 0, 0, w, h);
+      ctxD.drawImage(depthImg, 0, 0, w, h);
+
+      const rgbData = ctxRGB.getImageData(0, 0, w, h).data;
+      const depthData = ctxD.getImageData(0, 0, w, h).data;
+
+      const numPoints = w * h;
+      const positions = new Float32Array(numPoints * 3);
+      const colors = new Float32Array(numPoints * 3);
+
+      const aspect = w / h;
+      let ptr = 0;
+
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const idx = (y * w + x) * 4;
+          const u = (x / w - 0.5) * 2.0 * aspect;
+          const v = -(y / h - 0.5) * 2.0;
+
+          // Normalized depth [0, 1]
+          const dNorm = depthData[idx] / 255.0;
+          const z = (dNorm - 0.5) * depthScale;
+
+          positions[ptr * 3 + 0] = u;
+          positions[ptr * 3 + 1] = v;
+          positions[ptr * 3 + 2] = z;
+
+          colors[ptr * 3 + 0] = rgbData[idx] / 255.0;
+          colors[ptr * 3 + 1] = rgbData[idx + 1] / 255.0;
+          colors[ptr * 3 + 2] = rgbData[idx + 2] / 255.0;
+          ptr++;
+        }
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+      const material = new THREE.PointsMaterial({
+        size: pointSize * 0.015,
+        vertexColors: true,
+        transparent: false,
+      });
+
+      currentPointCloud = new THREE.Points(geometry, material);
+      scene.add(currentPointCloud);
+    }
+
+    // Event Listeners
+    let loadedRGB = null;
+    let loadedDepth = null;
+
+    document.getElementById('rgb-upload').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        loadedRGB = img;
+        if (loadedDepth) buildGeometryFromImages(loadedRGB, loadedDepth);
+        else createDemoData();
+      };
+      img.src = URL.createObjectURL(file);
+    });
+
+    document.getElementById('depth-upload').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        loadedDepth = img;
+        if (loadedRGB) buildGeometryFromImages(loadedRGB, loadedDepth);
+      };
+      img.src = URL.createObjectURL(file);
+    });
+
+    document.getElementById('depth-scale').addEventListener('input', (e) => {
+      depthScale = parseFloat(e.target.value);
+      document.getElementById('depth-scale-val').textContent = depthScale.toFixed(1);
+      if (loadedRGB && loadedDepth) buildGeometryFromImages(loadedRGB, loadedDepth);
+      else createDemoData();
+    });
+
+    document.getElementById('point-size').addEventListener('input', (e) => {
+      pointSize = parseFloat(e.target.value);
+      document.getElementById('point-size-val').textContent = pointSize.toFixed(1);
+      if (currentPointCloud) currentPointCloud.material.size = pointSize * 0.015;
+    });
+
+    document.getElementById('btn-load-demo').addEventListener('click', createDemoData);
+    document.getElementById('btn-reset-cam').addEventListener('click', () => {
+      camera.position.set(0, 0, 4.5);
+      controls.target.set(0, 0, 0);
+      controls.update();
+    });
+
+    // Window resize
+    window.addEventListener('resize', () => {
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(container.clientWidth, container.clientHeight);
+    });
+
+    // Render loop
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    createDemoData();
+    animate();
+  </script>
+</body>
+</html>
